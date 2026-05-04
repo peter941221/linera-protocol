@@ -6,6 +6,8 @@
 mod config;
 mod delivery_notifier;
 pub(crate) mod handle;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod loom_tests;
 pub(crate) mod state;
 
 pub use self::config::ChainWorkerConfig;

@@ -52,7 +52,10 @@ use linera_base::{
     identifiers::ChainId,
     time::Duration,
 };
-use linera_execution::{QueryContext, ServiceRuntimeEndpoint, ServiceSyncRuntime};
+use linera_execution::{
+    ExecutionRequest, QueryContext, ServiceRuntimeEndpoint, ServiceRuntimeRequest,
+    ServiceSyncRuntime,
+};
 use linera_storage::Storage;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
@@ -92,21 +95,30 @@ pub(crate) struct ServiceRuntimeActor {
     pub(crate) endpoint: ServiceRuntimeEndpoint,
 }
 
+/// The dual-channel topology used by the long-lived service runtime actor.
+pub(super) struct ServiceRuntimeChannelTopology<
+    ExecutionStateSender,
+    IncomingExecutionRequests,
+    RuntimeRequestSender,
+    RuntimeRequestReceiver,
+> {
+    pub(super) execution_state_sender: ExecutionStateSender,
+    pub(super) incoming_execution_requests: IncomingExecutionRequests,
+    pub(super) runtime_request_sender: RuntimeRequestSender,
+    pub(super) runtime_request_receiver: RuntimeRequestReceiver,
+}
+
 impl ServiceRuntimeActor {
     /// Spawns a blocking task to execute the service runtime actor.
     pub(crate) async fn spawn(
         chain_id: ChainId,
         thread_pool: &linera_execution::ThreadPool,
     ) -> Self {
-        let (execution_state_sender, incoming_execution_requests) =
-            futures::channel::mpsc::unbounded();
-        let (runtime_request_sender, runtime_request_receiver) = std::sync::mpsc::channel();
+        let (execution_state_sender, endpoint, runtime_request_receiver) =
+            new_service_runtime_channels();
 
         Self {
-            endpoint: ServiceRuntimeEndpoint {
-                incoming_execution_requests,
-                runtime_request_sender,
-            },
+            endpoint,
             task: thread_pool
                 .run((), move |()| async move {
                     // The dummy context is overwritten by `prepare_for_query`
@@ -124,6 +136,54 @@ impl ServiceRuntimeActor {
                 .await,
         }
     }
+}
+
+/// Builds the dual-channel topology used by the long-lived service runtime actor.
+///
+/// `ServiceRuntimeActor::spawn` uses a synchronous request channel for queries and a
+/// separate unbounded execution-request channel for callbacks into the execution state.
+pub(super) fn build_service_runtime_channels<
+    ExecutionStateSender,
+    IncomingExecutionRequests,
+    RuntimeRequestSender,
+    RuntimeRequestReceiver,
+>(
+    execution_requests: impl FnOnce() -> (ExecutionStateSender, IncomingExecutionRequests),
+    runtime_requests: impl FnOnce() -> (RuntimeRequestSender, RuntimeRequestReceiver),
+) -> ServiceRuntimeChannelTopology<
+    ExecutionStateSender,
+    IncomingExecutionRequests,
+    RuntimeRequestSender,
+    RuntimeRequestReceiver,
+> {
+    let (execution_state_sender, incoming_execution_requests) = execution_requests();
+    let (runtime_request_sender, runtime_request_receiver) = runtime_requests();
+
+    ServiceRuntimeChannelTopology {
+        execution_state_sender,
+        incoming_execution_requests,
+        runtime_request_sender,
+        runtime_request_receiver,
+    }
+}
+
+/// Builds the concrete production channels for the long-lived service runtime actor.
+fn new_service_runtime_channels() -> (
+    futures::channel::mpsc::UnboundedSender<ExecutionRequest>,
+    ServiceRuntimeEndpoint,
+    std::sync::mpsc::Receiver<ServiceRuntimeRequest>,
+) {
+    let topology =
+        build_service_runtime_channels(futures::channel::mpsc::unbounded, std::sync::mpsc::channel);
+
+    (
+        topology.execution_state_sender,
+        ServiceRuntimeEndpoint {
+            incoming_execution_requests: topology.incoming_execution_requests,
+            runtime_request_sender: topology.runtime_request_sender,
+        },
+        topology.runtime_request_receiver,
+    )
 }
 
 /// Wraps a [`ChainWorkerState`] in an `Arc<RwLock<…>>` and spawns a keep-alive task

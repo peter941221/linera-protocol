@@ -76,6 +76,38 @@ jobs:
               - '!CONTRIBUTING.md'
               - '!INSTALL.md'
               - '!README.md'
+  changed-files-reliability-pilots:
+    runs-on: ubuntu-latest
+    outputs:
+      should-run-miri: ${{ steps.files-changed.outputs.miri }}
+      should-run-loom: ${{ steps.files-changed.outputs.loom }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Filter reliability pilot paths
+        uses: dorny/paths-filter@v3
+        id: files-changed
+        with:
+          filters: |
+            miri:
+              - 'linera-cache/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'linera-cache/Cargo.toml'
+              - 'rust-toolchain.toml'
+              - 'toolchains/nightly/rust-toolchain.toml'
+              - '.github/workflows/rust.yml'
+              - '.github/actions/**'
+            loom:
+              - 'linera-core/src/chain_worker/**'
+              - 'linera-execution/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'linera-core/Cargo.toml'
+              - 'rust-toolchain.toml'
+              - 'toolchains/stable/rust-toolchain.toml'
+              - 'toolchains/nightly/rust-toolchain.toml'
+              - '.github/workflows/rust.yml'
+              - '.github/actions/**'
   execution-wasmtime-test:
     needs: changed-files
     if: needs.changed-files.outputs.should-run == 'true'
@@ -156,6 +188,44 @@ jobs:
     - name: Run metrics tests
       run: |
         cargo test --locked -p linera-base --features metrics
+
+  linera-cache-miri-pilot:
+    needs: changed-files-reliability-pilots
+    if: needs.changed-files-reliability-pilots.outputs.should-run-miri == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Put nightly toolchain file in place
+      run: |
+        ln -sf toolchains/nightly/rust-toolchain.toml
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        components: miri
+    - name: Set up Miri
+      run: |
+        cargo miri setup
+    - name: Run focused linera-cache Miri tests
+      run: |
+        cargo miri test --locked -p linera-cache --features test miri_focused_
+
+  chain-worker-loom-pilot:
+    needs: changed-files-reliability-pilots
+    if: needs.changed-files-reliability-pilots.outputs.should-run-loom == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+    - name: Install Protoc
+      uses: ./.github/actions/install-protoc
+    - name: Run chain-worker loom pilot
+      run: |
+        cargo test --locked -p linera-core --features test loom_service_runtime_
 
   wasm-application-test:
     needs: changed-files

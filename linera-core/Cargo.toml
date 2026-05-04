@@ -105,6 +105,7 @@ fungible.workspace = true
 hex-game.workspace = true
 linera-core = { path = ".", default-features = false, features = ["test"] }
 linera-views.workspace = true
+loom = "0.7.2"
 meta-counter.workspace = true
 publish-read-data-blob.workspace = true
 serde_json.workspace = true

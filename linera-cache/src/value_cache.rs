@@ -308,6 +308,53 @@ mod tests {
         ValueCache::new(size, DEFAULT_CLEANUP_INTERVAL_SECS)
     }
 
+    fn assert_reinsertion_dedup() {
+        let cache = new_hashed_cache(TEST_CACHE_SIZE);
+        let values = create_test_values(0..TEST_CACHE_SIZE as u64);
+
+        let first_arcs: Vec<_> = values
+            .iter()
+            .map(|v| cache.insert_hashed(Cow::Borrowed(v)))
+            .collect();
+
+        for (value, first_arc) in values.iter().zip(&first_arcs) {
+            let second_arc = cache.insert_hashed(Cow::Borrowed(value));
+            assert!(Arc::ptr_eq(&second_arc, first_arc));
+        }
+    }
+
+    fn assert_weak_index_dedup_after_eviction() {
+        let cache = new_string_cache(2);
+
+        let held = cache.insert(&1, "hello".to_string());
+
+        cache.insert(&2, "world".to_string());
+        cache.insert(&3, "foo".to_string());
+        cache.insert(&4, "bar".to_string());
+
+        let retrieved = cache
+            .get(&1)
+            .expect("held Arc should keep entry findable via weak index");
+        assert!(
+            Arc::ptr_eq(&retrieved, &held),
+            "must return same allocation, not a duplicate"
+        );
+
+        let reinserted = cache.insert(&1, "replacement".to_string());
+        assert!(Arc::ptr_eq(&reinserted, &held));
+        assert_eq!(&*reinserted, "hello");
+    }
+
+    fn assert_remove_preserves_weak_for_held_arcs() {
+        let cache = new_string_cache(TEST_CACHE_SIZE);
+        let held = cache.insert(&1, "hello".to_string());
+
+        cache.remove(&1);
+
+        let retrieved = cache.get(&1).expect("weak index should find held Arc");
+        assert!(Arc::ptr_eq(&retrieved, &held));
+    }
+
     #[test]
     fn test_retrieve_missing_value() {
         let cache = new_hashed_cache(TEST_CACHE_SIZE);
@@ -352,20 +399,7 @@ mod tests {
 
     #[test]
     fn test_reinsertion_dedup() {
-        let cache = new_hashed_cache(TEST_CACHE_SIZE);
-        let values = create_test_values(0..TEST_CACHE_SIZE as u64);
-
-        // First insert
-        let first_arcs: Vec<_> = values
-            .iter()
-            .map(|v| cache.insert_hashed(Cow::Borrowed(v)))
-            .collect();
-
-        // Re-inserting should return the same Arc (dedup)
-        for (value, first_arc) in values.iter().zip(&first_arcs) {
-            let second_arc = cache.insert_hashed(Cow::Borrowed(value));
-            assert!(Arc::ptr_eq(&second_arc, first_arc));
-        }
+        assert_reinsertion_dedup();
     }
 
     #[test]
@@ -430,43 +464,12 @@ mod tests {
 
     #[test]
     fn test_weak_index_dedup_after_eviction() {
-        let cache = new_string_cache(2);
-
-        // Insert and hold onto the Arc
-        let held = cache.insert(&1, "hello".to_string());
-
-        // Force eviction by filling the cache
-        cache.insert(&2, "world".to_string());
-        cache.insert(&3, "foo".to_string());
-        cache.insert(&4, "bar".to_string());
-
-        // Weak index should find it via the held Arc
-        let retrieved = cache
-            .get(&1)
-            .expect("held Arc should keep entry findable via weak index");
-        assert!(
-            Arc::ptr_eq(&retrieved, &held),
-            "must return same allocation, not a duplicate"
-        );
-
-        // Re-inserting should also return the same Arc
-        let reinserted = cache.insert(&1, "replacement".to_string());
-        assert!(Arc::ptr_eq(&reinserted, &held));
-        assert_eq!(&*reinserted, "hello");
+        assert_weak_index_dedup_after_eviction();
     }
 
     #[test]
     fn test_remove_preserves_weak_for_held_arcs() {
-        let cache = new_string_cache(TEST_CACHE_SIZE);
-
-        let held = cache.insert(&1, "hello".to_string());
-
-        // remove() evicts from bounded cache but NOT the weak index
-        cache.remove(&1);
-
-        // Still findable via weak index since we hold an Arc
-        let retrieved = cache.get(&1).expect("weak index should find held Arc");
-        assert!(Arc::ptr_eq(&retrieved, &held));
+        assert_remove_preserves_weak_for_held_arcs();
     }
 
     #[test]
@@ -514,5 +517,23 @@ mod tests {
         assert!(Arc::ptr_eq(&second, &value));
 
         assert_eq!(&*cache.get(&1).expect("just inserted"), "hello");
+    }
+
+    #[cfg(miri)]
+    #[test]
+    fn miri_focused_reinsertion_dedup() {
+        assert_reinsertion_dedup();
+    }
+
+    #[cfg(miri)]
+    #[test]
+    fn miri_focused_weak_index_dedup_after_eviction() {
+        assert_weak_index_dedup_after_eviction();
+    }
+
+    #[cfg(miri)]
+    #[test]
+    fn miri_focused_remove_preserves_weak_for_held_arcs() {
+        assert_remove_preserves_weak_for_held_arcs();
     }
 }
